@@ -1,0 +1,12 @@
+.dsh/
+*.log
+*.pdb
+*.dll
+*.exe
+*.zip
+*.png
+*.jpg
+*.lrc
+*.backup.json
+.env
+.env.*

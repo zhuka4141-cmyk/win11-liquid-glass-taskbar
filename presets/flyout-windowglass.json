@@ -1,0 +1,10 @@
+{
+  "notificationCenter.horizontalAlignment": "windowsDefault",
+  "notificationCenter.horizontalShift": 0,
+  "actionCenter.horizontalAlignment": "tray",
+  "actionCenter.horizontalShift": 0,
+  "startMenu.horizontalAlignment": "windowsDefault",
+  "startMenu.horizontalShift": 0,
+  "startMenu.verticalAlignment": "windowsDefault",
+  "startMenu.verticalShift": 0
+}
