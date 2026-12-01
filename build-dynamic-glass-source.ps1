@@ -1,8 +1,16 @@
 [CmdletBinding()]
-param([string]$OutputPath)
+param(
+    [Parameter(Mandatory)][string]$OutputPath,
+    [Parameter(Mandatory)][string]$RustArchive
+)
 
 $ErrorActionPreference = 'Stop'
-if (!$OutputPath) { $OutputPath = Join-Path $PSScriptRoot 'dynamic-glass-taskbar.wh.cpp' }
+$archive = (Get-Item -LiteralPath $RustArchive -ErrorAction Stop)
+if ($archive.PSIsContainer -or $archive.Name -cne 'libliquid_glass_core.a') { throw 'Expected the x64 GNU Rust archive libliquid_glass_core.a.' }
+$archivePath = $archive.FullName.Replace('\', '/')
+# Windhawk's @compilerOptions parser accepts a quoted argument, and -Xlinker
+# bypasses the clang driver's -x c++ flag for this archive.
+if ($archivePath -match '["\r\n]') { throw 'Unsupported Rust archive path.' }
 $root = [IO.Path]::GetFullPath($PSScriptRoot).TrimEnd('\') + '\'
 $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 
@@ -24,4 +32,15 @@ function Expand-Source([string]$Path) {
 }
 
 $singleFile = Expand-Source (Join-Path $root 'dynamic-glass-taskbar.cpp')
-[IO.File]::WriteAllText([IO.Path]::GetFullPath($OutputPath), $singleFile, [Text.UTF8Encoding]::new($false))
+$metadata = [regex]::new('(?m)^// @compilerOptions [^\n]+$')
+if ($metadata.Matches($singleFile).Count -ne 1) { throw 'Unexpected Windhawk compiler metadata.' }
+$singleFile = $metadata.Replace($singleFile, {
+    param($match)
+    $match.Value + ' -Xlinker "' + $archivePath + '" -lkernel32 -lntdll -luserenv -lws2_32 -ldbghelp'
+})
+# Never overwrite the committed v0.7.2 fallback source.
+$destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath)
+if ($destination -eq (Join-Path $root 'dynamic-glass-taskbar.wh.cpp')) {
+    throw 'Choose a different destination; dynamic-glass-taskbar.wh.cpp is the v0.7.2 rollback source.'
+}
+[IO.File]::WriteAllText($destination, $singleFile, [Text.UTF8Encoding]::new($false))

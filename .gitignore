@@ -1,4 +1,6 @@
 .dsh/
+/rust-core/target/
+/dist/
 *.log
 *.pdb
 *.dll

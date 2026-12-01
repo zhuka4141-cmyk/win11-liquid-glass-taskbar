@@ -21,14 +21,14 @@
 #include <utility>
 #include <vector>
 
-#include "music-card/lrc.h"
+#include "dynamic-glass-rust.h"
 
 namespace dock_music {
 
 struct Track {
     std::wstring title, artist;
     std::vector<std::uint8_t> cover;
-    std::vector<lyrics::Line> lines;
+    glass_core::LyricsHandle lyrics;
 };
 
 struct State {
@@ -95,7 +95,6 @@ public:
 private:
     using Clock = std::chrono::steady_clock;
     using Millis = std::chrono::milliseconds;
-    using Seconds = std::chrono::duration<double>;
     using AsyncStatus = winrt::Windows::Foundation::AsyncStatus;
     using Session = winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSession;
     using Manager = winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager;
@@ -251,30 +250,23 @@ private:
             const auto rate = selected.info.PlaybackRate();
             const auto wallNow = winrt::clock::now();
             value.sampled_at_ms = nowMs();
-            // WinRT DateTime tick zero is 1601-01-01 UTC, not a playback anchor.
-            if (updated.time_since_epoch().count() <= 0 || updated == anchor.rejected || updated > wallNow ||
-                start.count() < 0 || end <= start || position < start || position > end) return value;
-            const auto age = wallNow - updated;
-            if (age > std::chrono::hours{24}) return value;
-            if (rate) {
-                const double reported = rate.Value();
-                if (std::isfinite(reported) && reported > 0) value.rate = reported;
-                else if (value.playing) return value;
+            const auto sample = glass_core::sample_timeline(start.count(), end.count(), position.count(),
+                updated.time_since_epoch().count(), anchor.rejected.time_since_epoch().count(),
+                wallNow.time_since_epoch().count(), value.playing,
+                rate ? std::optional<double>{rate.Value()} : std::nullopt);
+            if (sample) {
+                value.duration = sample->duration;
+                value.position = sample->position;
+                value.rate = sample->rate;
+                anchor.used = updated;
             }
-            const double duration = Seconds(end - start).count();
-            const double elapsed = value.playing ? Seconds(age).count() * value.rate : 0.0;
-            const double atSample = Seconds(position - start).count() + elapsed;
-            if (!std::isfinite(atSample)) return value;
-            value.duration = duration;
-            value.position = (std::min)(atSample, duration);
-            anchor.used = updated;
         } catch (...) {
             // Playback controls still work on sessions without a readable clock.
         }
         return value;
     }
 
-    static std::vector<lyrics::Line> loadLyrics(std::wstring title, std::wstring artist) {
+    static glass_core::LyricsHandle loadLyrics(std::wstring title, std::wstring artist) {
         auto clean = [](std::wstring& value) {
             for (auto& c : value) {
                 if (c < L' ' || std::wstring_view(L"<>:\"/\\|?*").find(c) != std::wstring_view::npos) c = L'_';
@@ -316,7 +308,7 @@ private:
         std::string text(info.nFileSizeLow, '\0');
         DWORD read{};
         if (!ReadFile(file.get(), text.data(), info.nFileSizeLow, &read, nullptr) || read != info.nFileSizeLow) return {};
-        return lyrics::parse(winrt::to_hstring(text));
+        return glass_core::LyricsHandle::parse(text);
     }
 
     template <typename Pulse>
@@ -411,7 +403,7 @@ private:
                     try { candidate->cover = loadCover(properties, pulse); } catch (...) {}
                     if (quit_) return;
                     if (active != session) continue;
-                    try { candidate->lines = loadLyrics(candidate->title, candidate->artist); } catch (...) {}
+                    try { candidate->lyrics = loadLyrics(candidate->title, candidate->artist); } catch (...) {}
                     if (!pulse()) continue;
                     // Discard assets if the item changed during either I/O operation.
                     const auto confirmation = readProperties(active, pulse);

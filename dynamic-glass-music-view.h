@@ -34,43 +34,7 @@ namespace xaml = winrt::Windows::UI::Xaml;
 namespace controls = xaml::Controls;
 namespace media = xaml::Media;
 
-struct Slot {
-    bool visible{}, expanded{}, secondary{}, progress{};
-    double height{}, top{}, reveal{}, coverSize{}, buttonX{}, buttonSize{}, textX{}, textWidth{};
-};
-
-inline Slot MakeSlot(double height, double width, double reveal, bool cover) noexcept {
-    if (!std::isfinite(height) || !std::isfinite(width) || !std::isfinite(reveal) ||
-        height < 20 || width < 64 || reveal <= 0) {
-        return {};
-    }
-    Slot slot;
-    slot.visible = true;
-    slot.expanded = reveal >= width;
-    slot.reveal = (std::min)(width, reveal);
-    slot.height = (std::min)(36.0, height);
-    slot.top = (height - slot.height) / 2;
-    slot.buttonSize = (std::min)(30.0, slot.height);
-    slot.buttonX = width - 4 - slot.buttonSize;
-    slot.coverSize = cover && width >= 132 && slot.height >= 28
-        ? (std::min)(32.0, slot.height - 4) : 0;
-    slot.textX = slot.coverSize > 0 ? 4 + slot.coverSize + 8 : 4;
-    slot.textWidth = slot.buttonX - 6 - slot.textX;
-    slot.secondary = width >= 116 && slot.height >= 28;
-    slot.progress = width >= 150 && slot.height >= 34;
-    return slot;
-}
-
-inline std::optional<double> PositionAt(State const& state, std::uint64_t nowMs) noexcept {
-    if (!std::isfinite(state.duration) || state.duration <= 0 || !std::isfinite(state.position)) {
-        return {};
-    }
-    double position = state.position;
-    if (state.playing && std::isfinite(state.rate) && nowMs > state.sampled_at_ms) {
-        position += static_cast<double>(nowMs - state.sampled_at_ms) / 1000.0 * state.rate;
-    }
-    return std::clamp(position, 0.0, state.duration);
-}
+using Slot = glass_core::ViewSlot;
 
 inline void Place(xaml::FrameworkElement const& element, double x, double y) {
     controls::Canvas::SetLeft(element, x);
@@ -226,19 +190,27 @@ public:
             // A lyrics-only metadata refresh may publish a new Track with the same artwork.
             const auto& prior = m_click->track;
             if (!track || !prior || prior->cover != track->cover) LoadCover(track.get());
+            // Do not keep a borrowed lyric pointer across Track ownership changes.
+            m_lastLyric = {};
+            m_subtitleDirty = true;
             m_click->track = track;
         }
         PollCover();
         m_canSkip = state.playing && state.next;
-        const auto position = track ? view_detail::PositionAt(state, now_ms) : std::nullopt;
+        const auto position = track ? glass_core::position_at(state.duration, state.position, state.rate,
+            state.playing, now_ms, state.sampled_at_ms) : std::nullopt;
         m_fraction = position ? std::optional<double>{*position / state.duration} : std::nullopt;
-        const auto lyric = position && !track->lines.empty() ? lyrics::current(track->lines, *position)
-                                                            : std::wstring{};
-        const std::wstring_view subtitle = !lyric.empty() ? std::wstring_view(lyric)
-            : track ? std::wstring_view(track->artist) : std::wstring_view{};
-        if (m_subtitleText != subtitle) {
-            m_subtitle.Text(winrt::hstring(subtitle));
-            m_subtitleText = subtitle;
+        const auto lyric = position ? track->lyrics.current(*position) : std::string_view{};
+        if (m_subtitleDirty || lyric.data() != m_lastLyric.data() || lyric.size() != m_lastLyric.size()) {
+            const auto text = lyric.empty()
+                ? track ? winrt::hstring(track->artist) : winrt::hstring{}
+                : winrt::to_hstring(lyric);
+            if (m_subtitleText != text) {
+                m_subtitle.Text(text);
+                m_subtitleText = text;
+            }
+            m_lastLyric = lyric;
+            m_subtitleDirty = false;
         }
         Arrange();
         return titleFaded;
@@ -254,6 +226,8 @@ public:
         // Disarm first, then revoke synchronously before detaching the visual tree.
         if (m_click) m_click->enabled = false;
         m_clickRevoker.revoke();
+        m_lastLyric = {};
+        m_subtitleDirty = false;
         m_click.reset();
         CancelCover();
         m_titleFade.stop();
@@ -279,7 +253,7 @@ public:
         m_bounds = {};
         m_slot = {};
         m_arrangedWidth = m_arrangedX = m_arrangedY = 0;
-        m_subtitleText.clear();
+        m_subtitleText = {};
         m_fraction.reset();
         m_fillWidth.reset();
         m_hasCover = m_canSkip = m_showProgress = false;
@@ -309,7 +283,7 @@ private:
         using namespace view_detail;
         const auto& [x, y, height, width, reveal, occluded] = m_bounds;
         const view_detail::Slot slot = m_click->track && std::isfinite(x) && std::isfinite(y) && reveal > occluded
-            ? MakeSlot(height, width, reveal, m_hasCover) : view_detail::Slot{};
+            ? glass_core::make_slot(height, width, reveal, m_hasCover) : view_detail::Slot{};
         const bool wasVisible = m_slot.visible;
         if (slot.visible) {
             const double top = y + slot.top;
@@ -451,7 +425,9 @@ private:
     Bounds m_bounds;
     view_detail::Slot m_slot;
     double m_arrangedWidth{}, m_arrangedX{}, m_arrangedY{};
-    std::wstring m_subtitleText;
+    winrt::hstring m_subtitleText;
+    std::string_view m_lastLyric;  // Borrowed only from m_click->track.
+    bool m_subtitleDirty{};
     std::optional<double> m_fraction, m_fillWidth;
     bool m_hasCover{}, m_canSkip{}, m_showProgress{};
 };

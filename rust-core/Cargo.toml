@@ -1,0 +1,15 @@
+[package]
+name = "liquid-glass-core"
+version = "0.8.0"
+edition = "2024"
+rust-version = "1.91"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[profile.release]
+codegen-units = 1
+opt-level = "s"
+strip = "debuginfo"

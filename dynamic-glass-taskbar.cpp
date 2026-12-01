@@ -2,7 +2,7 @@
 // @id              dynamic-glass-taskbar
 // @name            Dynamic Glass Taskbar
 // @description     animates the WindowGlass background and integrates NetEase music on the primary taskbar.
-// @version         0.7.2
+// @version         0.8.0
 // @author          Local customization
 // @include         explorer.exe
 // @architecture    x86-64
@@ -14,8 +14,10 @@
 // by 11581 (GPL-3.0): https://github.com/ramensoftware/windhawk-mods/blob/c96bf5d1b4e2b26bde357541374fa13f46c1e7f7/mods/dynamic-taskbar-transparency.wh.cpp
 #include <windhawk_utils.h>
 #include <dwmapi.h>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <mutex>
 #include <vector>
 #undef GetCurrentTime  // Win32 macro collides with the C++/WinRT projection.
@@ -23,8 +25,7 @@
 #include <winrt/Windows.UI.h>
 #include <winrt/Windows.UI.Xaml.Controls.h>
 #include <winrt/Windows.UI.Xaml.Media.h>
-#include "dynamic-glass-animation.h"
-#include "dynamic-glass-music-layout.h"
+#include "dynamic-glass-rust.h"
 #include "dynamic-glass-music-source.h"
 #include "dynamic-glass-music-view.h"
 
@@ -306,8 +307,8 @@ void DrawPlate(double fraction, double musicFraction, std::uint64_t now, bool fo
     const double dockRight = d.x + d.width;
     // A single acrylic surface extends behind both the system tray and the music
     // content. Leave room after the Next button for the glass's outer curve.
-    constexpr double trailing = 8.;
-    const double extension = slot.valid() ? slot.x - (g_scene.dock.x + g_scene.dock.width) + slot.width + trailing : 0.;
+    const double nativeRight = g_scene.dock.x + g_scene.dock.width;
+    const double extension = dock_music::music_extension(nativeRight, slot);
     auto layout = CenteredDockBounds(d, g_scene.fullWidth, g_scene.fullHeight,
                                  fraction, musicFraction, extension);
     // The chrome may ease toward a new width, but native hit regions must not
@@ -345,17 +346,10 @@ void DrawPlate(double fraction, double musicFraction, std::uint64_t now, bool fo
     }
     g_scene.plate.CornerRadius({box.radius, box.radius, box.radius, box.radius});
     PlacePlate(g_scene.plate, box.x, box.y, box.width, box.height);
-    if (slot.valid() && (musicFraction > 0. || g_scene.musicMotion.target > 0.)) {
-        const double nativeRight = g_scene.dock.x + g_scene.dock.width;
-        const double slotX = slot.x + (dockRight - nativeRight) + std::lerp(layout.contentShift, nativeShift, fraction);
-        const double rightSpace = box.x + box.width - slotX - trailing;
-        const double requested = slot.width * musicFraction;
-        const double revealed = rightSpace >= requested - .001 ? requested : std::max(0., rightSpace);
-        // Native apps rearrange immediately. During growth the delayed music
-        // origin can overlap the real tray; clip its leading edge (including
-        // hit regions) until the animated slot catches up.
-        const double occluded = std::max(0., nativeRight + layout.contentShift - slotX);
-        g_scene.musicView.draw(slotX, d.y, d.height, slot.width, revealed, occluded);
+    if (slot.valid() && (musicFraction > 0. || g_scene.musicMotion.target() > 0.)) {
+        const auto music = dock_music::music_placement(box, dockRight, nativeRight, slot,
+            musicFraction, fraction, layout.contentShift, nativeShift);
+        g_scene.musicView.draw(music.x, d.y, d.height, slot.width, music.revealed, music.occluded);
     } else {
         g_scene.musicView.reset();
     }
@@ -384,15 +378,15 @@ void DrawAnimationFrame() {
     const double fraction = g_scene.motion.sample(now);
     const double musicFraction = g_scene.musicMotion.sample(now);
     if (g_scene.layer) DrawPlate(fraction, musicFraction, now, true);
-    if (musicFraction == 0. && g_scene.musicMotion.target == 0.) g_scene.musicState = {};
-    if (fraction == g_scene.motion.target && musicFraction == g_scene.musicMotion.target &&
+    if (musicFraction == 0. && g_scene.musicMotion.target() == 0.) g_scene.musicState = {};
+    if (fraction == g_scene.motion.target() && musicFraction == g_scene.musicMotion.target() &&
         !g_scene.resize.active(now)) StopRendering();
 }
 
 void StartRendering(std::uint64_t now) {
     if (g_scene.rendering || !g_scene.layer ||
-        (!g_scene.resize.active(now) && g_scene.lastFraction == g_scene.motion.target &&
-         g_scene.lastMusicFraction == g_scene.musicMotion.target)) return;
+        (!g_scene.resize.active(now) && g_scene.lastFraction == g_scene.motion.target() &&
+         g_scene.lastMusicFraction == g_scene.musicMotion.target())) return;
     g_scene.rendering = CompositionTarget::Rendering(winrt::auto_revoke,
         [](IInspectable const&, IInspectable const&) noexcept {
             if (g_stopping) { StopRendering(); return; }
@@ -437,7 +431,7 @@ void UpdateScene(HWND bar) {
     // An actual pause, by contrast, still needs a fresh post-deadline sample.
     const auto holdSampleAt = music.playing && !playing ? mediaNow : sampledAt;
     const bool keepMusic = g_scene.musicHold.update(playing, mediaNow, holdSampleAt);
-    const bool presenting = g_scene.musicMotion.target > 0. || g_scene.musicMotion.sample(now) > 0.;
+    const bool presenting = g_scene.musicMotion.target() > 0. || g_scene.musicMotion.sample(now) > 0.;
     if (music.track && (playing || (!music.playing && keepMusic && presenting))) {
         g_scene.musicState = std::move(music);
         g_scene.lastTrackAt = mediaNow;
@@ -473,10 +467,10 @@ void UpdateScene(HWND bar) {
                 }
             }
         }
-        const double prior = g_scene.musicMotion.target;
+        const double prior = g_scene.musicMotion.target();
         g_scene.musicMotion.retarget(held && ready, now, animations && ready);
-        if (prior != g_scene.musicMotion.target) {
-            Probe(g_scene.musicMotion.target ? "music reveal started\n" : "music collapse started\n");
+        if (prior != g_scene.musicMotion.target()) {
+            Probe(g_scene.musicMotion.target() ? "music reveal started\n" : "music collapse started\n");
         }
         const double musicFraction = g_scene.musicMotion.sample(now);
         if (g_scene.layer) {
@@ -590,7 +584,7 @@ void UpdateScene(HWND bar) {
     if (g_scene.resize.retarget(lo, hi, now, animations)) {
         char message[144];
         snprintf(message, sizeof(message), "native taskbar layout ease started: %.2f..%.2f to %.2f..%.2f\n",
-                 g_scene.resize.from.left, g_scene.resize.from.right, lo, hi);
+                 g_scene.resize.from().left, g_scene.resize.from().right, lo, hi);
         Probe(message);
     }
     if (!g_scene.layer) {
