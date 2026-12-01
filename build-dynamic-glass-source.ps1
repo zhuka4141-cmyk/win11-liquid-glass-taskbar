@@ -1,7 +1,8 @@
 [CmdletBinding()]
-param([string]$OutputPath = (Join-Path $PSScriptRoot 'dynamic-glass-taskbar.wh.cpp'))
+param([string]$OutputPath)
 
 $ErrorActionPreference = 'Stop'
+if (!$OutputPath) { $OutputPath = Join-Path $PSScriptRoot 'dynamic-glass-taskbar.wh.cpp' }
 $root = [IO.Path]::GetFullPath($PSScriptRoot).TrimEnd('\') + '\'
 $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 
@@ -13,7 +14,8 @@ function Expand-Source([string]$Path) {
         throw "Local include leaves the source directory: $full"
     }
     if (!$seen.Add($full)) { return '' }
-    $text = [IO.File]::ReadAllText($full) -replace '(?m)^\s*#pragma once[ \t]*\r?\n', ''
+    # Produce the same bytes from a Git checkout or a downloaded archive.
+    $text = [IO.File]::ReadAllText($full).Replace("`r`n", "`n") -replace '(?m)^\s*#pragma once[ \t]*\n', ''
     $folder = [IO.Path]::GetDirectoryName($full)
     [regex]::Replace($text, '(?m)^[ \t]*#include "([^"\r\n]+)"[ \t]*\r?$', {
         param($match)
